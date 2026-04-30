@@ -1,118 +1,231 @@
-	import { Octokit } from "@actions/github";
-	import OpenAI from "openai"; // DeepSeek API 兼容 OpenAI SDK，无需替换依赖库
-	import { context } from "@actions/github";
-	// 初始化 GitHub 客户端
-	const octokit = new Octokit({ auth: process.env.GITHUB_TOKEN });
-	// 初始化 DeepSeek 客户端（通过 OpenAI SDK 指向 DeepSeek 接口）
-	const deepseek = new OpenAI({
-	  apiKey: process.env.DEEPSEEK_API_KEY,
-	  baseURL: "https://api.deepseek.com", // DeepSeek 的 API Base URL
-	});
-	// 定义单次审查的最大 Diff 长度阈值
-	const MAX_CHUNK_SIZE = 15000;
-	async function run() {
-	  try {
-	    let prNumber;
-	    // 判断触发事件，获取 PR 号
-	    if (context.eventName === "pull_request") {
-	      prNumber = context.payload.pull_request.number;
-	    } else if (context.eventName === "issue_comment") {
-	      prNumber = context.payload.issue.number;
-	    }
-	    if (!prNumber) {
-	      console.log("无法获取 PR 号，跳过审查。");
-	      return;
-	    }
-	    // 如果是评论触发，先留个言表示正在审查
-	    if (context.eventName === "issue_comment") {
-	      await octokit.rest.issues.createComment({
-	        owner: context.repo.owner,
-	        repo: context.repo.repo,
-	        issue_number: prNumber,
-	        body: "⏳ AI 正在审查代码中，请稍候...",
-	      });
-	    }
-	    // 获取 PR 的文件列表（自带按文件拆分的 Diff，比 pulls.get 更易处理）
-	    const { data: files } = await octokit.rest.pulls.listFiles({
-	      owner: context.repo.owner,
-	      repo: context.repo.repo,
-	      pull_number: prNumber,
-	    });
-	    // 过滤掉没有 patch 的文件（如二进制文件、删除的空文件等）
-	    const diffFiles = files.filter((f) => f.patch).map((f) => ({
-	      filename: f.filename,
-	      patch: f.patch,
-	    }));
-	    if (diffFiles.length === 0) {
-	      await octokit.rest.issues.createComment({
-	        owner: context.repo.owner,
-	        repo: context.repo.repo,
-	        issue_number: prNumber,
-	        body: "### 🤖 AI Code Review 结果\n\n没有发现可审查的代码变更。",
-	      });
-	      return;
-	    }
-	    const totalDiffSize = diffFiles.reduce((sum, f) => sum + f.patch.length, 0);
-	    const chunks = [];
-	    // 核心优化：根据 Diff 大小动态决定是否拆分
-	    if (totalDiffSize <= MAX_CHUNK_SIZE) {
-	      // 小 PR：合并为一个整体上下文，让大模型拥有全局视野
-	      const fullDiff = diffFiles
-	        .map((f) => `--- File: ${f.filename} ---\n${f.patch}`)
-	        .join("\n\n");
-	      chunks.push(fullDiff);
-	    } else {
-	      // 大 PR：按文件拆分并组装分块，避免超过上下文窗口
-	      let currentChunk = "";
-	      for (const file of diffFiles) {
-	        // 单个文件过大时进行截断，防止单文件撑爆上下文
-	        const fileContent =
-	          file.patch.length > MAX_CHUNK_SIZE / 2
-	            ? `--- File: ${file.filename} ---\n${file.patch.substring(0, MAX_CHUNK_SIZE / 2)}\n... [该文件 Diff 过长，已截断]`
-	            : `--- File: ${file.filename} ---\n${file.patch}`;
-	        if (currentChunk.length + fileContent.length > MAX_CHUNK_SIZE) {
-	          chunks.push(currentChunk);
-	          currentChunk = fileContent;
-	        } else {
-	          currentChunk += "\n\n" + fileContent;
-	        }
-	      }
-	      if (currentChunk) {
-	        chunks.push(currentChunk);
-	      }
-	    }
-	    // 收集所有分块的审查结果
-	    const reviewResults = [];
-	    for (const chunk of chunks) {
-	      const prompt = `
-	你是一位资深的前端架构师，正在进行 Code Review。请审查以下 Git Diff 代码变更。
-	重点关注以下方面：
-	1. 潜在的 Bug 或逻辑错误
-	2. 性能问题
-	3. 安全漏洞
-	4. 代码规范与可读性
-	请用中文输出审查意见，按文件或模块分类列出。如果代码很优秀，没有问题，请说"代码看起来很棒！"。
-	Git Diff:
-	${chunk}
-	`;
-	      // 调用 DeepSeek 模型
-	      const completion = await deepseek.chat.completions.create({
-	        model: "deepseek-coder", // DeepSeek 专门针对代码优化的模型
-	        messages: [{ role: "user", content: prompt }],
-	        temperature: 0.2,
-	      });
-	      reviewResults.push(completion.choices[0].message.content || "该部分审查无返回结果。");
-	    }
-	    // 合并审查结果并评论到 PR
-	    const finalReview = reviewResults.join("\n\n---\n\n");
-	    await octokit.rest.issues.createComment({
-	      owner: context.repo.owner,
-	      repo: context.repo.repo,
-	      issue_number: prNumber,
-	      body: `### 🤖 AI Code Review 结果\n\n${finalReview}`,
-	    });
-	  } catch (error) {
-	    console.error("审查失败:", error);
-	  }
-	}
-	run();
+import * as github from '@actions/github';
+import OpenAI from 'openai';
+
+const GITHUB_TOKEN = process.env.GITHUB_TOKEN;
+const MODEL_API_KEY = process.env.DEEPSEEK_API_KEY || process.env.OPENAI_API_KEY;
+const MODEL_BASE_URL = process.env.DEEPSEEK_API_KEY ? 'https://api.deepseek.com' : undefined;
+const MODEL_NAME = process.env.AI_REVIEW_MODEL || (process.env.DEEPSEEK_API_KEY ? 'deepseek-v4-flash' : 'gpt-4.1-mini');
+const MAX_CHUNK_SIZE = 15000;
+const COMMENT_MARKER = '<!-- ai-code-review-comment -->';
+
+if (!GITHUB_TOKEN) {
+  throw new Error('Missing GITHUB_TOKEN');
+}
+
+if (!MODEL_API_KEY) {
+  throw new Error('Missing DEEPSEEK_API_KEY or OPENAI_API_KEY');
+}
+
+const octokit = github.getOctokit(GITHUB_TOKEN);
+const context = github.context;
+const client = new OpenAI({
+  apiKey: MODEL_API_KEY,
+  ...(MODEL_BASE_URL ? { baseURL: MODEL_BASE_URL } : {}),
+});
+
+function getPullRequestNumber() {
+  if (context.eventName === 'pull_request') {
+    return context.payload.pull_request?.number;
+  }
+
+  if (context.eventName === 'issue_comment' && context.payload.issue?.pull_request) {
+    return context.payload.issue.number;
+  }
+
+  return undefined;
+}
+
+function splitDiffIntoChunks(diffFiles) {
+  const totalDiffSize = diffFiles.reduce((sum, file) => sum + file.patch.length, 0);
+
+  if (totalDiffSize <= MAX_CHUNK_SIZE) {
+    return [diffFiles.map((file) => `--- File: ${file.filename} ---\n${file.patch}`).join('\n\n')];
+  }
+
+  const chunks = [];
+  let currentChunk = '';
+
+  for (const file of diffFiles) {
+    const fileContent =
+      file.patch.length > MAX_CHUNK_SIZE / 2
+        ? `--- File: ${file.filename} ---\n${file.patch.slice(0, MAX_CHUNK_SIZE / 2)}\n... [该文件 Diff 过长，已截断]`
+        : `--- File: ${file.filename} ---\n${file.patch}`;
+
+    if (currentChunk && currentChunk.length + fileContent.length > MAX_CHUNK_SIZE) {
+      chunks.push(currentChunk);
+      currentChunk = fileContent;
+      continue;
+    }
+
+    currentChunk = currentChunk ? `${currentChunk}\n\n${fileContent}` : fileContent;
+  }
+
+  if (currentChunk) {
+    chunks.push(currentChunk);
+  }
+
+  return chunks;
+}
+
+async function reviewChunk(chunk) {
+  const prompt = `
+你是一位资深的前端架构师，正在进行 Code Review。请审查以下 Git Diff 代码变更。
+重点关注以下方面：
+1. 潜在的 Bug 或逻辑错误
+2. 性能问题
+3. 安全漏洞
+4. 代码规范与可读性
+请用中文输出审查意见，按文件或模块分类列出。如果代码很优秀，没有问题，请说“代码看起来很棒！”。
+
+Git Diff:
+${chunk}
+`;
+
+  const completion = await client.chat.completions.create({
+    model: MODEL_NAME,
+    messages: [{ role: 'user', content: prompt }],
+    temperature: 0.2,
+  });
+
+  return completion.choices[0]?.message?.content || '该部分审查无返回结果。';
+}
+
+async function postComment(issueNumber, body) {
+  await octokit.rest.issues.createComment({
+    owner: context.repo.owner,
+    repo: context.repo.repo,
+    issue_number: issueNumber,
+    body,
+  });
+}
+
+async function findExistingReviewComment(issueNumber) {
+  const { data: comments } = await octokit.rest.issues.listComments({
+    owner: context.repo.owner,
+    repo: context.repo.repo,
+    issue_number: issueNumber,
+    per_page: 100,
+  });
+
+  return comments.find((comment) => {
+    const isBotUser = comment.user?.type === 'Bot' || comment.user?.login?.includes('[bot]');
+    return isBotUser && comment.body?.includes(COMMENT_MARKER);
+  });
+}
+
+async function upsertReviewComment(issueNumber, body) {
+  const commentBody = `${COMMENT_MARKER}\n${body}`;
+  const existing = await findExistingReviewComment(issueNumber);
+
+  if (existing) {
+    await octokit.rest.issues.updateComment({
+      owner: context.repo.owner,
+      repo: context.repo.repo,
+      comment_id: existing.id,
+      body: commentBody,
+    });
+    return existing.id;
+  }
+
+  const { data } = await octokit.rest.issues.createComment({
+    owner: context.repo.owner,
+    repo: context.repo.repo,
+    issue_number: issueNumber,
+    body: commentBody,
+  });
+
+  return data.id;
+}
+
+function buildCommentBody({ title, status, content, extraLines = [] }) {
+  const lines = [
+    `### 🤖 ${title}`,
+    '',
+    `- 状态：${status}`,
+    `- 模型：${MODEL_NAME}`,
+    `- 触发方式：${context.eventName}`,
+    ...extraLines.map((line) => `- ${line}`),
+    '',
+    content,
+  ];
+
+  return lines.join('\n');
+}
+
+async function run() {
+  const prNumber = getPullRequestNumber();
+
+  if (!prNumber) {
+    console.log('无法获取 PR 号，跳过审查。');
+    return;
+  }
+
+  try {
+    await upsertReviewComment(
+      prNumber,
+      buildCommentBody({
+        title: 'AI Code Review 进行中',
+        status: 'running',
+        content: '正在拉取 PR Diff 并调用模型进行审查，请稍候...',
+      }),
+    );
+
+    const { data: files } = await octokit.rest.pulls.listFiles({
+      owner: context.repo.owner,
+      repo: context.repo.repo,
+      pull_number: prNumber,
+    });
+
+    const diffFiles = files
+      .filter((file) => Boolean(file.patch))
+      .map((file) => ({
+        filename: file.filename,
+        patch: file.patch,
+      }));
+
+    if (diffFiles.length === 0) {
+      await upsertReviewComment(
+        prNumber,
+        buildCommentBody({
+          title: 'AI Code Review 结果',
+          status: 'completed',
+          content: '没有发现可审查的代码变更。',
+        }),
+      );
+      return;
+    }
+
+    const chunks = splitDiffIntoChunks(diffFiles);
+    const reviewResults = [];
+
+    for (const chunk of chunks) {
+      reviewResults.push(await reviewChunk(chunk));
+    }
+
+    const finalReview = reviewResults.join('\n\n---\n\n');
+    await upsertReviewComment(
+      prNumber,
+      buildCommentBody({
+        title: 'AI Code Review 结果',
+        status: 'completed',
+        content: finalReview,
+        extraLines: [`Diff 文件数：${diffFiles.length}`, `分块数：${chunks.length}`],
+      }),
+    );
+  } catch (error) {
+    console.error('审查失败:', error);
+    const message = error instanceof Error ? error.message : String(error);
+    await upsertReviewComment(
+      prNumber,
+      buildCommentBody({
+        title: 'AI Code Review 执行失败',
+        status: 'failed',
+        content: '本次 AI 审查未完成，请检查 GitHub Actions 日志。',
+        extraLines: [`错误信息：${message}`],
+      }),
+    );
+    process.exitCode = 1;
+  }
+}
+
+run();
