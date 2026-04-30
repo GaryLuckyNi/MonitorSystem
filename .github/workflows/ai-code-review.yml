@@ -48,4 +48,5 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           AI_REVIEW_MODEL: ${{ vars.AI_REVIEW_MODEL || 'deepseek-v4-flash' }}
+          AI_REVIEW_FAIL_ON_SECURITY: ${{ vars.AI_REVIEW_FAIL_ON_SECURITY || 'true' }}
         run: node scripts/ai-review.mjs
