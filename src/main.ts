@@ -2,6 +2,7 @@ import { createApp } from 'vue';
 import App from './App.vue';
 import './style.css';
 import { createMonitoringClient } from './monitoring/client';
+import { router } from './router';
 
 const app = createApp(App);
 
@@ -17,4 +18,5 @@ const monitor = createMonitoringClient({
 monitor.install(app);
 
 app.provide('monitor', monitor);
+app.use(router);
 app.mount('#app');

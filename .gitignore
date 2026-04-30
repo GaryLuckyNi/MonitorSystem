@@ -2,3 +2,6 @@ node_modules
 dist
 .DS_Store
 server/storage
+server/.e2e-storage
+playwright-report
+test-results

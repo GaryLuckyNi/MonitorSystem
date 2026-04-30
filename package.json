@@ -9,13 +9,18 @@
     "build": "vite build",
     "preview": "vite preview",
     "start": "node server/index.js",
-    "transform": "vite --debug transform"
+    "transform": "vite --debug transform",
+    "test:e2e": "node scripts/run-e2e.mjs",
+    "test:e2e:ai": "node scripts/run-e2e.mjs --ai",
+    "test:e2e:report": "playwright show-report playwright-report"
   },
   "dependencies": {
+    "@playwright/test": "^1.59.1",
     "cors": "^2.8.5",
     "express": "^4.21.2",
     "source-map": "^0.7.4",
-    "vue": "^3.5.13"
+    "vue": "^3.5.13",
+    "vue-router": "^5.0.6"
   },
   "devDependencies": {
     "@vitejs/plugin-vue": "^5.2.1",
