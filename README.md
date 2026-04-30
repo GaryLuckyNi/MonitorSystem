@@ -1,51 +1,94 @@
 # 错误监控系统
 
-一个基于 `Vite + Vue 3` 的前端错误监控演示项目，方案参考大厂常用的 `Sentry` 设计思路：
+一个基于 `Vite + Vue 3` 的前端错误监控系统，整体方案参考大厂常见的 `Sentry` 思路，并在本地演示版里补齐了更接近生产的能力：
 
 - 浏览器采集运行时错误、异步错误、Vue 组件错误
-- 构建阶段产出并上传 sourcemap 到监控服务
-- 服务端依据 `release + minified file + line/column` 反查原始源码
-- 控制台面板中查看错误聚合、搜索筛选与源码定位结果
-- 引入 `project / environment / release` 维度与上传鉴权
-- 支持错误状态流转、breadcrumb 轨迹和基础告警规则
+- 构建阶段上传 `bundle + sourcemap`
+- 服务端按 `project / environment / release` 归档产物
+- 根据压缩堆栈反查源码位置和代码片段
+- SQLite 持久化存储，支持分页、时间筛选和 issue 状态流转
+- 告警通知支持 `console / webhook / 企业微信机器人`
+- `Playwright + AI` 自动化回归测试
 
-## 技术架构
+## 当前结构
 
 ### 前端
 
-- `Vite + Vue 3`
-- 自定义监控 SDK，负责拦截 `window.onerror`、`unhandledrejection`、`app.config.errorHandler`
-- `Vite Plugin` 在 `build` 后自动上传 sourcemap
-- SDK 自动记录点击、页面加载、网络请求等 breadcrumb
+- `src/layouts/AppShell.vue`
+  页面整体框架与侧边导航
+- `src/router/index.ts`
+  多页面路由
+- `src/pages/OverviewPage.vue`
+  监控概览页
+- `src/pages/IssuesPage.vue`
+  问题排查页，包含分组、状态流转、breadcrumb、源码反查
+- `src/pages/ReleasesPage.vue`
+  Release 与 sourcemap 归档页
+- `src/pages/TestingPage.vue`
+  `Playwright + AI` 自动化测试说明页
+- `src/monitoring/client.ts`
+  浏览器监控 SDK，负责错误采集与 breadcrumb 记录
 
 ### 服务端
 
-- `Express`
-- 本地文件持久化存储 release、bundle、sourcemap、错误事件
-- 使用 `source-map` 库做堆栈映射，还原源码与代码片段
-- 基于 `X-Monitor-Project`、`X-Monitor-Key`、`X-Monitor-Token` 做项目鉴权
-- 对同类错误按指纹分组，支持搜索与分组详情查看
-- 支持 `open / acknowledged / resolved / ignored` 状态流转
-- 内置基础阈值告警：同组错误出现 `>= 2` 次触发 `warning`，`>= 5` 次触发 `critical`
+- `server/config.js`
+  服务、存储和通知配置
+- `server/db.js`
+  基于 `node:sqlite` 的 SQLite 存储层
+- `server/notifier.js`
+  告警通知发送器
+- `server/app.js`
+  API 路由与业务逻辑
+- `server/index.js`
+  服务启动入口
 
-## 默认鉴权配置
+### 测试
 
-演示项目内置了一组默认配置：
+- `playwright.config.ts`
+  Playwright 配置
+- `tests/e2e/monitoring.spec.ts`
+  关键路径端到端用例
+- `scripts/run-e2e.mjs`
+  一键启动独立服务、构建、预览并执行测试
+- `scripts/ai-e2e-report.mjs`
+  读取 Playwright JSON 报告，生成 AI 摘要
+
+## 页面路由
+
+- `/`
+  监控概览
+- `/issues`
+  问题排查
+- `/releases`
+  发布与 sourcemap
+- `/testing`
+  自动化测试
+
+## 默认配置
+
+### 监控项目
 
 - `projectId`: `vite-vue3-monitor`
 - `ingestKey`: `public_demo_key`
 - `uploadToken`: `upload_demo_token`
 
-你也可以通过环境变量覆盖：
+### 通知通道
 
-```bash
-MONITOR_DEFAULT_PROJECT=my-app
-MONITOR_INGEST_KEY=my-public-key
-MONITOR_UPLOAD_TOKEN=my-upload-token
-MONITOR_ENVIRONMENT=production
-```
+- `NOTIFIER_PROVIDER=console`
+  默认打印到服务端控制台
+- `NOTIFIER_PROVIDER=webhook`
+  配合 `ALERT_WEBHOOK_URL`
+- `NOTIFIER_PROVIDER=wecom`
+  配合 `WECOM_BOT_WEBHOOK`
 
-## 快速开始
+### AI 测试摘要
+
+- `OPENAI_API_KEY`
+  配置后 `npm run test:e2e:ai` 会调用模型生成摘要
+- `OPENAI_MODEL`
+  默认 `gpt-5-mini`
+
+## 本地运行
 
 1. 安装依赖
 
@@ -65,13 +108,11 @@ npm run dev:server
 npm run dev
 ```
 
-4. 构建并上传 sourcemap（带上传鉴权）
+4. 构建并上传 sourcemap
 
 ```bash
 npm run build
 ```
-
-`build` 会将 `dist/assets/*.js.map` 与构建后的 bundle 一起上传到 `http://127.0.0.1:3001`，并携带项目与上传令牌。
 
 5. 预览生产构建
 
@@ -79,35 +120,59 @@ npm run build
 npm run preview
 ```
 
-## 典型使用链路
+## 自动化测试
 
-1. 先启动监控服务 `npm run dev:server`
-2. 执行 `npm run build`，把当前 release 的 sourcemap 上传上去
-3. 访问预览页面，点击“制造运行时错误 / 异步错误 / Vue 错误”
-4. 页面会将错误上报到监控服务
-5. 在左侧查看错误聚合与搜索结果，在右侧查看经过 sourcemap 反查后的原始源码行列号与代码片段
-6. 在详情区可查看 breadcrumb、切换处理状态，并看到打开中的告警
+### 普通 E2E
 
-## 目录结构
-
-```text
-.
-├── plugins/
-│   └── uploadSourcemapPlugin.ts
-├── server/
-│   └── index.js
-├── src/
-│   ├── monitoring/client.ts
-│   ├── App.vue
-│   ├── main.ts
-│   └── style.css
-└── vite.config.ts
+```bash
+npm run test:e2e
 ```
 
-## 生产化建议
+这条命令会：
 
-- 接入鉴权与项目维度隔离，避免任意客户端上传 sourcemap
-- 使用对象存储保存 sourcemap，并设置严格的上传与访问策略
-- 增加告警、用户行为面包屑、性能指标、会话回放
-- 接入 MySQL / PostgreSQL / ClickHouse 等存储错误事件
-- 上传流程补充 CI/CD 自动 release 管理
+1. 使用独立的测试端口和独立 SQLite 目录启动服务
+2. 执行生产构建并上传 sourcemap
+3. 启动预览站点
+4. 运行 Playwright 用例
+
+### E2E + AI 摘要
+
+```bash
+npm run test:e2e:ai
+```
+
+执行后会在 `playwright-report/ai-summary.md` 里生成摘要：
+
+- 如果没有配置 `OPENAI_API_KEY`，会输出本地降级总结
+- 如果配置了 `OPENAI_API_KEY`，会基于 Playwright JSON 报告生成 AI 排障建议
+
+## 关键能力说明
+
+### 问题排查
+
+- issue 分组聚合
+- 状态流转：`open / acknowledged / resolved / ignored`
+- 负责人认领
+- breadcrumb 轨迹查看
+- sourcemap 还原源码
+
+### Release 管理
+
+- SQLite 持久化 release 元数据
+- sourcemap 文件按 `project/environment/release` 存储
+- 支持分页和时间筛选
+
+### 通知告警
+
+- 同组错误出现 `>= 2` 次触发 `warning`
+- 同组错误出现 `>= 5` 次触发 `critical`
+- 分组标记为 `resolved` 时自动关闭 open alert
+- 支持接 `webhook` 和企业微信机器人
+
+## 后续可继续增强
+
+- 接入 MySQL / PostgreSQL / ClickHouse
+- 增加用户维度、设备维度和会话维度查询
+- 补充性能监控、资源加载异常和接口慢查询
+- 引入更完整的告警升级策略与静默规则
+- 让 AI 自动读取失败截图和 trace，生成更细的排障结论
