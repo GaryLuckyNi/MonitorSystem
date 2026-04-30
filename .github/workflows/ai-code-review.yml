@@ -1,0 +1,36 @@
+name: AI Code Review
+on:
+  # 1. PR 创建或更新时自动触发（相当于 build pr）
+  pull_request:
+    types: [opened, synchronize]
+  # 2. 评论触发（用于手动输入 /review）
+  issue_comment:
+    types: [created]
+permissions:
+  pull-requests: write # 赋予 Action 写入 PR 评论的权限
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    # 只有在 PR 事件，或者是 PR 下的评论包含 /review 时才执行
+    if: >
+      github.event_name == 'pull_request' || 
+      (github.event_name == 'issue_comment' && 
+       github.event.issue.pull_request && 
+       contains(github.event.comment.body, '/review'))
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # 获取完整历史，便于计算 Diff
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install Dependencies
+        run: npm install openai @actions/core @actions/github # 仅安装必要的包
+      - name: Run AI Review
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: node scripts/ai-review.mjs # 执行核心逻辑脚本
